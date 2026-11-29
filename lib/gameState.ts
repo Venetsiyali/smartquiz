@@ -121,7 +121,6 @@ export interface GameRoom {
     customTeamNames?: string[]; // Pro: teacher-set names
     gameMode?: 'classic' | 'tezkor';
     // Joriy savolda o'quvchilarga ko'rsatilgan holat — ballash va qayta ulanish shu bilan bir xil bo'lsin
-    currentOrder?: number[];          // 'order': ko'rsatilgan tartib (asl indekslar)
     currentScramble?: string | null;  // 'anagram': aralashtirilgan so'z
 }
 
@@ -212,15 +211,12 @@ export function beginQuestion(room: GameRoom, index: number): void {
 /** Joriy savol uchun o'quvchilarga ko'rsatiladigan tartib/aralashtirishni tayyorlaydi (savol boshlanganda bir marta). */
 export function prepareCurrentQuestion(room: GameRoom): void {
     const q = room.questions[room.currentQuestionIndex];
-    room.currentOrder = undefined;
     room.currentScramble = undefined;
     room.prepared = undefined;
     if (!q) return;
     const mod = getModule(q.type);
     if (mod) {
         room.prepared = mod.prepare(q);
-    } else if (q.type === 'order') {
-        room.currentOrder = shuffleArr(q.options.map((_, i) => i));
     } else if (q.type === 'anagram') {
         const word = q.options[0] || '';
         let scrambled = shuffleArr(word.split('')).join('');
@@ -247,14 +243,13 @@ export function questionPayload(room: GameRoom) {
             ...mod.publicPayload(q, room.prepared),
         };
     }
-    const order = q.type === 'order' ? (room.currentOrder ?? q.options.map((_, i) => i)) : null;
     return {
         questionIndex: room.currentQuestionIndex,
         total: room.questions.length,
         type: q.type || 'multiple',
         text: q.text,
-        options: order ? order.map(i => q.options[i]) : q.type === 'anagram' ? [] : q.options,
-        optionImages: order && q.optionImages ? order.map(i => q.optionImages![i]) : (q.optionImages || null),
+        options: q.type === 'anagram' ? [] : q.options,
+        optionImages: q.optionImages || null,
         pairs: q.pairs || null,
         anagramScrambled: q.type === 'anagram' ? (room.currentScramble ?? null) : null,
         anagramWordLength: q.type === 'anagram' ? (q.options[0] || '').length : null,

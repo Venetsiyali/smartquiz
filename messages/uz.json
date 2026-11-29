@@ -134,7 +134,7 @@
     "masofalab": {
       "name": "MasofaLab",
       "sub": "Masofaviy taʼlim texnologiyalari",
-      "badge": "YANGI" ,
+      "badge": "YANGI",
       "desc": "Qadam-baqadam missiyalar: Google Classroom, Teams, Meet, Padlet, portfolio. Oʻqituvchi qadamlarni boshqaradi, talabalar telefondan bajaradi."
     }
   },
@@ -180,7 +180,19 @@
     "matchGameBadge": "MATCH",
     "pairsLoading": "Juftliklar yuklanmoqda...",
     "lockedTitle": "✅ Javobingiz qabul qilindi",
-    "lockedHint": "To'g'ri javob vaqt tugagach hammaga birdaniga ko'rsatiladi. Boshqalarning telefoniga qaramang 😉"
+    "lockedHint": "To'g'ri javob vaqt tugagach hammaga birdaniga ko'rsatiladi. Boshqalarning telefoniga qaramang 😉",
+    "orderHint": "Bloklarni to'g'ri ketma-ketlikda bosing: birinchisidan boshlab",
+    "orderPool": "Bloklar",
+    "orderChain": "Sizning zanjiringiz",
+    "orderEmpty": "Pastdagi bloklardan birinchisini bosing",
+    "orderClear": "Tozalash",
+    "orderSubmit": "Yuborish",
+    "orderLeft": "Yana {n} ta blok qoldi",
+    "orderTapBack": "Blokni bosib qaytaring, ▲▼ bilan suring",
+    "orderYours": "SIZNING TARTIBINGIZ",
+    "orderRight": "TO'G'RI TARTIB",
+    "orderPartial": "Qisman to'g'ri",
+    "orderAccuracy": "{pct}% aniqlik"
   },
   "WaitingRoom": {
     "welcome": "XUSH KELIBSIZ",
@@ -229,9 +241,9 @@
       "modalSubtitle": "Algoritmni tiklang! 🧱",
       "description": "Elementlarni to'g'ri mantiqiy ketma-ketlikda joylashtiring.",
       "instructions": [
-        "Bloklarni ushlab, to'g'ri ketma-ketlikda yuqoridan pastga joylang.",
+        "Bloklarni to'g'ri ketma-ketlikda birma-bir bosing — ular zanjirga navbat bilan qo'shiladi.",
         "Zanjir qanchalik aniq va tez bo'lsa, ball shunchalik baland!",
-        "Xato qilsangiz, tizim sizga to'g'ri yo'lni ko'rsatadi."
+        "Qisman to'g'ri zanjir ham ball oladi; savoldan keyin to'g'ri tartib ko'rsatiladi."
       ],
       "actionBtn": "Zanjirni qurishni boshladik! ⚡"
     },
@@ -365,7 +377,7 @@
       "🔗 Drag & Drop interfeys",
       "🧩 Mantiqiy ketma-ketlik",
       "⚡ Tezkor reyting tizimi",
-      "💡 Bir nechta to'g'ri tartib"
+      "🟡 Qisman to'g'ri ham ball oladi"
     ],
     "features3": [
       "💎 Juftliklar ushtirish",

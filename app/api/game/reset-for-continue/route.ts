@@ -46,7 +46,7 @@ export async function POST(req: Request) {
             }));
         }
 
-        room.currentOrder = undefined;
+        room.prepared = undefined;
         room.currentScramble = undefined;
         return true;
         });

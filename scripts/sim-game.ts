@@ -65,9 +65,19 @@ function skill(i: number) { return i === 0 ? 1 : i === PLAYERS - 1 ? 0 : (i % 3 
             const body: Record<string, unknown> = { pin, playerId: b.id };
             switch (q.type) {
                 case 'order': {
-                    // ko'rsatilgan tartibdagi elementlar -> to'g'ri tartib (options asl tartibda saqlangan)
-                    const correct = src.options.map((t: string) => q.options.indexOf(t));
-                    body.submittedOrder = good && !bad ? correct : [...correct].reverse();
+                    // Server bloklarni tasodifiy ID bilan yuboradi; to'g'ri tartibni matn bo'yicha tiklaymiz
+                    const items: { id: string; text: string }[] = q.items;
+                    check(!('correctOptions' in q), "order: savolda javob oshkor bo'lmasligi kerak");
+                    const correct = src.options.map((t: string) => items.find(it => it.text === t)!.id);
+                    if (bad) {
+                        // eski format / soxta ID — rad etilishi kerak
+                        const cheat = await api('answer', { pin, playerId: b.id, submittedOrder: [0, 1, 2, 3] });
+                        check(cheat.status === 400, `order: eski formatdagi javob qabul qilindi (${cheat.status})`);
+                        const fake = await api('answer', { pin, playerId: b.id, order: correct.map(() => 'xxx') });
+                        check(fake.status === 400, `order: soxta ID qabul qilindi (${fake.status})`);
+                    }
+                    const oneSwap = [...correct]; [oneSwap[0], oneSwap[1]] = [oneSwap[1], oneSwap[0]];
+                    body.order = bad ? [...correct].reverse() : good ? correct : oneSwap;
                     break;
                 }
                 case 'match':
@@ -96,7 +106,7 @@ function skill(i: number) { return i === 0 ? 1 : i === PLAYERS - 1 ? 0 : (i % 3 
         await api('end-question', { pin, questionIndex: qi });
         const after = (await api(`state?pin=${pin}`)).data;
         check(after.status === 'leaderboard', `${qi + 1}-savol yopilmadi: ${after.status}`);
-        console.log(`  ${qi + 1}. ${q.type}: ` + results.map(r => `${r.b.nick}=${r.result?.correct ? '✓' : '✗'}${r.result?.points ?? '?'}`).join(' '));
+        console.log(`  ${qi + 1}. ${q.type}: ` + results.map(r => `${r.b.nick}=${r.result?.correct ? '✓' : (r.result?.fraction ?? 0) > 0 ? '½' : '✗'}${r.result?.points ?? '?'}`).join(' '));
         await api('next', { pin, fromIndex: qi });
     }
 

@@ -128,7 +128,7 @@
     "masofalab": {
       "name": "MasofaLab",
       "sub": "Distance learning technologies",
-      "badge": "NEW" ,
+      "badge": "NEW",
       "desc": "Step-by-step missions (in Uzbek): Google Classroom, Teams, Meet, Padlet, portfolios."
     }
   },
@@ -174,7 +174,19 @@
     "matchGameBadge": "MATCH",
     "pairsLoading": "Loading pairs...",
     "lockedTitle": "✅ Your answer is locked in",
-    "lockedHint": "The correct answer will be shown to everyone when time is up. No peeking 😉"
+    "lockedHint": "The correct answer will be shown to everyone when time is up. No peeking 😉",
+    "orderHint": "Tap the blocks in the right order, starting with the first",
+    "orderPool": "Blocks",
+    "orderChain": "Your chain",
+    "orderEmpty": "Tap the first block below",
+    "orderClear": "Clear",
+    "orderSubmit": "Submit",
+    "orderLeft": "{n} blocks left",
+    "orderTapBack": "Tap a block to return it, ▲▼ to move it",
+    "orderYours": "YOUR ORDER",
+    "orderRight": "CORRECT ORDER",
+    "orderPartial": "Partly correct",
+    "orderAccuracy": "{pct}% accuracy"
   },
   "WaitingRoom": {
     "welcome": "WELCOME",
@@ -223,9 +235,9 @@
       "modalSubtitle": "Restore the order! 🧱",
       "description": "Arrange the items in the correct logical sequence.",
       "instructions": [
-        "Drag the blocks and arrange them in the correct sequence from top to bottom.",
+        "Tap the blocks in order — each one joins the chain in turn.",
         "The more accurate and faster your chain, the higher your score!",
-        "If you make a mistake, the system will show you the correct path."
+        "A partly correct chain still scores; the correct order is shown after the question."
       ],
       "actionBtn": "Start building the chain! ⚡"
     },
@@ -347,7 +359,7 @@
       "🔗 Drag & Drop UX",
       "🧩 Logic sequence",
       "⚡ Fast rating system",
-      "💡 Multiple paths"
+      "🟡 Partial answers score too"
     ],
     "features3": [
       "💎 Match pairs",

@@ -76,7 +76,7 @@ const GAME_CONFIG: Record<string, {
         },
         style: 'Circuit — Mikrosxema',
         desc: "Elementlarni to'g'ri mantiqiy tartibda qayta joylashtiring. Algoritmik fikrlash va tezkorlikni birlashtirgan noyob format!",
-        features: ["🔗 Drag & Drop interfeys", "🧩 Mantiqiy ketma-ketlik", "⚡ Tezkor reyting tizimi", "💡 Bir nechta to'g'ri tartib"],
+        features: ["👆 Bosib tuziladi (telefonga qulay)", "🧩 Mantiqiy ketma-ketlik", "⚡ Tezkor reyting tizimi", "🟡 Qisman to'g'ri ham ball oladi"],
         timerColor: '#34d399',
         scoreColor: '#6ee7b7',
     },

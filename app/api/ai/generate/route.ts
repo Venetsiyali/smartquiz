@@ -173,9 +173,9 @@ JSON sxemasi:
 
         case 'order':
             return `${lang}. Mavzu: "${topic}". ${countReq} mantiqiy tartib (Sorting) topshirig'i.
-Qoidalar: (1) Har biri uchun 4-5 element bering. (2) Elementlar items massivida TO'G'RI tartibda bo'lishi shart. (3) Xronologik yoki sabab-oqibat zanjirlarini ishlating.
+Qoidalar: (1) Har biri uchun 4-6 element bering. (2) Elementlar items massivida TO'G'RI tartibda bo'lishi shart. (3) Tartib bir xil ma'noli bo'lsin — faqat BITTA to'g'ri ketma-ketlik bo'lishi kerak (xronologiya, jarayon bosqichlari, sabab-oqibat). (4) Har element qisqa (1–6 so'z), elementlar takrorlanmasin va raqam/sana bilan tartibni oshkor qilmasin. (5) explanation — nega aynan shu tartib ekanini 1–2 jumlada tushuntiring.
 JSON sxemasi:
-{"questions":[{"text":"Quyidagi jarayonni to'g'ri tartibga soling:","items":["1-bosqich","2-bosqich","3-bosqich","4-bosqich"],"hint":"Bir jumla yo'naltiruvchi ishora"}]}`;
+{"questions":[{"text":"Quyidagi jarayonni to'g'ri tartibga soling:","items":["1-bosqich","2-bosqich","3-bosqich","4-bosqich"],"hint":"Bir jumla yo'naltiruvchi ishora","explanation":"Nega shu tartib — qisqa izoh"}]}`;
 
         case 'match':
             return `${lang}. Mavzu: "${topic}". ${countReq} moslik (Matching) to'plami.
@@ -221,6 +221,7 @@ function normalizeQuestions(parsed: any, gameType: string, timeLimit: number): a
                     options: items,
                     correctOptions: items.map((_: any, i: number) => i),
                     hint: q.hint || '',
+                    explanation: q.explanation || '',
                     learning_objective: q.learning_objective || '',
                     timeLimit,
                 };

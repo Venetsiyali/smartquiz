@@ -65,6 +65,19 @@ export default function HostRevealView({ end }: { end: QuestionEndData }) {
                 </div>
             )}
 
+            {type === 'order' && s && s.answered > 0 && (
+                <div className="flex rounded-full overflow-hidden h-7 text-xs font-black text-black/80">
+                    {([['full', '#00E676', 'Toʻliq'], ['partial', '#FFD600', 'Qisman'], ['zero', '#FF5470', 'Xato']] as const).map(([k, c, label]) => {
+                        const n = s.counts?.[k] ?? 0;
+                        if (!n) return null;
+                        return (
+                            <div key={k} className="flex items-center justify-center whitespace-nowrap px-2"
+                                style={{ width: `${(n / s.answered) * 100}%`, background: c }}>{label}: {n}</div>
+                        );
+                    })}
+                </div>
+            )}
+
             {type === 'order' && options.length > 0 && (
                 <div className="space-y-2">
                     {(correct.length ? correct : options.map((_, i) => i)).map((oi, pos) => (

@@ -568,20 +568,38 @@ function TeacherCreateInner() {
             if (qs.length === 0) return;
 
             setTitle(stored.title || '');
-            setQuestions(qs.map((q: any) => ({
-                id: uuidv4(),
-                type: (q.type as QuestionType) || 'multiple',
-                text: q.text || '',
-                options: (q.options || []).map((o: any, i: number) =>
-                    typeof o === 'string'
-                        ? { text: o, isCorrect: (q.correctOptions || []).includes(i) }
-                        : { text: o.text || '', isCorrect: !!o.isCorrect }
-                ),
-                orderItems: q.orderItems,
-                matchPairs: q.matchPairs,
-                explanation: q.explanation || '',
-                timeLimit: q.timeLimit || 20,
-            })));
+            setQuestions(qs.map((q: any) => {
+                const type = (q.type as QuestionType) || 'multiple';
+                const texts: string[] = (q.options || []).map((o: any) => typeof o === 'string' ? o : (o?.text || ''));
+                // Kutubxonada saqlangan format (options/pairs) → tahrirlovchi formati (orderItems/matchPairs/anagramWord)
+                const orderItems: OrderItem[] | undefined = type === 'order'
+                    ? (q.orderItems ?? texts.map((text, i) => ({ text, imageUrl: q.optionImages?.[i] || undefined })))
+                    : undefined;
+                const matchPairs: MatchPair[] | undefined = type === 'match'
+                    ? (q.matchPairs ?? (q.pairs || []).map((p: any) => ({
+                        term: p.term || '', definition: p.definition || '',
+                        termImage: p.termImage || undefined, definitionImage: p.definitionImage || undefined,
+                    })))
+                    : undefined;
+                return {
+                    id: uuidv4(),
+                    type,
+                    text: q.text || '',
+                    options: type === 'order' || type === 'match' || type === 'anagram'
+                        ? MULTI_DEFAULTS()
+                        : (q.options || []).map((o: any, i: number) =>
+                            typeof o === 'string'
+                                ? { text: o, isCorrect: (q.correctOptions || []).includes(i) }
+                                : { text: o.text || '', isCorrect: !!o.isCorrect }
+                        ),
+                    orderItems,
+                    matchPairs,
+                    anagramWord: type === 'anagram' ? (q.anagramWord ?? (texts[0] || '').toUpperCase()) : undefined,
+                    imageUrl: q.imageUrl || undefined,
+                    explanation: q.explanation || '',
+                    timeLimit: q.timeLimit || 20,
+                };
+            }));
             setActive(0);
         } catch {}
     }, [preloadQuizId]);
@@ -673,7 +691,11 @@ function TeacherCreateInner() {
             if (!q.text.trim()) errs.push(`${i + 1}-savol bo'sh`);
             if (q.type === 'order') {
                 const items = q.orderItems || [];
-                if (items.filter(it => it.text.trim()).length < 2) errs.push(`${i + 1}-savol: kamida 2 ta element`);
+                const n = items.filter(it => it.text.trim()).length;
+                if (n < 3) errs.push(`${i + 1}-savol: kamida 3 ta blok kerak`);
+                if (n > 7) errs.push(`${i + 1}-savol: koʻpi bilan 7 ta blok`);
+                const uniq = new Set(items.filter(it => it.text.trim()).map(it => it.text.trim().toLowerCase()));
+                if (uniq.size < n) errs.push(`${i + 1}-savol: bloklar takrorlanmasin`);
             } else if (q.type === 'match') {
                 const pairs = q.matchPairs || [];
                 if (pairs.filter(p => p.term.trim() && p.definition.trim()).length < 2)
@@ -1227,7 +1249,7 @@ function TeacherCreateInner() {
                     {q.type === 'order' && (
                         <div className="space-y-3">
                             <div className="flex items-center gap-2">
-                                <p className="text-white/40 font-bold text-xs tracking-widest">TO&apos;G&apos;RI TARTIB (pastdan yuqoriga emas, tartib bo&apos;yicha kiriting)</p>
+                                <p className="text-white/40 font-bold text-xs tracking-widest">TO&apos;G&apos;RI TARTIB — birinchidan oxirgisigacha (3–7 ta blok)</p>
                                 <span className="text-yellow-400 text-xs font-black">🔗</span>
                             </div>
                             {(q.orderItems || ORDER_DEFAULTS()).map((item, idx) => (
@@ -1267,7 +1289,7 @@ function TeacherCreateInner() {
                                             🖼️ <ProLock />
                                         </button>
                                     )}
-                                    {(q.orderItems || []).length > 2 && (
+                                    {(q.orderItems || []).length > 3 && (
                                         <button onClick={() => {
                                             const items = (q.orderItems || ORDER_DEFAULTS()).filter((_, i) => i !== idx);
                                             upQ({ orderItems: items });
@@ -1275,15 +1297,15 @@ function TeacherCreateInner() {
                                     )}
                                 </div>
                             ))}
-                            {(q.orderItems || ORDER_DEFAULTS()).length < 8 && (
+                            {(q.orderItems || ORDER_DEFAULTS()).length < 7 && (
                                 <button onClick={() => upQ({ orderItems: [...(q.orderItems || ORDER_DEFAULTS()), { text: '' }] })}
                                     className="w-full py-2.5 rounded-xl border border-dashed text-xs font-bold transition-all hover:scale-105"
                                     style={{ borderColor: 'rgba(255,215,0,0.3)', color: 'rgba(255,215,0,0.6)' }}>
-                                    + Element qo&apos;shish (maks 8)
+                                    + Blok qo&apos;shish (maks 7)
                                 </button>
                             )}
                             <div className="glass-blue p-3 rounded-xl">
-                                <p className="text-white/50 text-xs font-bold">💡 Talabalar uchun tartib avtomatik aralashtriladi. Yuqoridagi tartib — to&apos;g&apos;ri tartib.</p>
+                                <p className="text-white/50 text-xs font-bold">💡 O&apos;quvchilarga bloklar aralash ko&apos;rsatiladi. Qisman to&apos;g&apos;ri tartib ham ball oladi (masalan, bitta blok joyidan siljigan bo&apos;lsa).</p>
                             </div>
                         </div>
                     )}

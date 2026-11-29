@@ -19,7 +19,7 @@ interface AnswerBody {
     pin: string;
     playerId: string;
     optionIndex?: number;        // MCQ / TrueFalse / Blitz
-    submittedOrder?: number[];   // Order (eski) — o'quvchiga ko'rsatilgan tartibdagi pozitsiyalar
+    order?: string[];            // Mantiqiy zanjir — bloklarning ID lari (o'quvchi qo'ygan tartibda)
     matchResult?: MatchResultBody; // Match (eski)
     anagramAnswer?: string;      // Anagram (eski)
     anagramHintsUsed?: number;
@@ -140,6 +140,7 @@ export async function POST(req: Request) {
 
         // O'quvchining o'z natijasi — eng birinchi yuboriladi; HTTP javobida ham qaytadi va saqlanadi
         const resultData: Record<string, unknown> = {
+            ...resultExtra, // avval — modul asosiy maydonlarni bosib keta olmasin
             correct: isCorrect,
             fraction,
             points,
@@ -147,7 +148,6 @@ export async function POST(req: Request) {
             streak: player.streak,
             streakFire,
             questionType: qType,
-            ...resultExtra,
         };
         player.lastResult = { q: room.currentQuestionIndex, data: resultData };
         events.push({ channel: `player-${playerId}`, name: 'answer-result', data: resultData });
@@ -234,19 +234,6 @@ function legacyGrade(room: GameRoom, b: AnswerBody, elapsed: number, remaining: 
         points = Math.max(0, Math.min(Number(b.matchResult.points) || 0, 1500));
         streakFire = isCorrect && b.matchResult.completedMs < 20000;
         extra = { matchResult: b.matchResult, explanation: question.explanation || null, options: [], correctOptions: [] };
-    } else if (qType === 'order' && b.submittedOrder) {
-        const submittedOriginal = b.submittedOrder.map(i => room.currentOrder?.[i] ?? i);
-        const correct = question.correctOptions;
-        const correctCount = submittedOriginal.reduce((acc, val, idx) => acc + (val === correct[idx] ? 1 : 0), 0);
-        const pct = correctCount / correct.length;
-        isCorrect = pct === 1;
-        points = Math.round(pct * 1000) + (isCorrect ? Math.round((remaining / totalMs) * 200) : 0);
-        streakFire = isCorrect && elapsed < 10000;
-        extra = {
-            correctOptions: question.correctOptions, explanation: question.explanation || null,
-            options: question.options, optionImages: question.optionImages || null,
-            submittedOrder: submittedOriginal, shownOrder: room.currentOrder ?? null,
-        };
     } else {
         isCorrect = question.correctOptions.includes(b.optionIndex ?? -1);
         extra = {

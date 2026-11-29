@@ -1,12 +1,12 @@
 'use client';
 
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { useTranslations } from 'next-intl';
 import { useRouter } from 'next/navigation';
 import { getPusherClient } from '@/lib/pusherClient';
 import { serverNow, syncServerClock } from '@/lib/serverClock';
 import { motion, AnimatePresence } from 'framer-motion';
-import SortGame from '@/components/SortGame';
+import OrderPlayer, { OrderReview, type OrderItem } from '@/components/games/OrderPlayer';
 import MatchGame, { type MatchPair, type MatchResult } from '@/components/MatchGame';
 import BlitzGame from '@/components/BlitzGame';
 import AnagramGame from '@/components/AnagramGame';
@@ -28,8 +28,9 @@ interface AnswerResult {
     correctOptions: number[]; explanation: string | null; options: string[];
     optionImages?: string[] | null;
     selectedOption: number;
-    submittedOrder?: number[] | null;
-    shownOrder?: number[] | null;
+    fraction?: number;
+    mine?: { text: string; imageUrl?: string | null; ok: boolean }[];         // order
+    correctItems?: { text: string; imageUrl?: string | null }[];               // order
     correctCount?: number | null;
     questionType?: string;
     matchResult?: MatchResult | null;
@@ -73,8 +74,7 @@ export default function StudentGamePage() {
     const [reviewCountdown, setReviewCountdown] = useState(5);
     const [timeLeft, setTimeLeft] = useState(0);
     // Sorting game state
-    const [sortItems, setSortItems] = useState<{ id: string; text: string; imageUrl?: string }[]>([]);
-    const [sortSubmitted, setSortSubmitted] = useState(false);
+    const [orderSubmitted, setOrderSubmitted] = useState(false);
     // Match game state
     const [matchSubmitted, setMatchSubmitted] = useState(false);
     // Blitz game state
@@ -141,21 +141,13 @@ export default function StudentGamePage() {
         clearTimer(); if (reviewRef.current) clearInterval(reviewRef.current);
         setQuestion(payload); setSelected(null); setResult(null); setPhase('question');
         phaseRef.current = 'question';
-        setSortSubmitted(false);
+        setOrderSubmitted(false);
         setMatchSubmitted(false);
         setBlitzSubmitted(false);
         setBlitzResult(null);
         setAnagramSubmitted(false);
         setAnagramResult(null);
 
-        // Build sort items with randomized IDs (server already shuffled order)
-        if (payload.type === 'order') {
-            setSortItems(payload.options.map((text, idx) => ({
-                id: `item-${idx}`,
-                text,
-                imageUrl: payload.optionImages?.[idx],
-            })));
-        }
         // Telefon soati emas, server soati bo'yicha — soati noto'g'ri telefonda ham taymer to'g'ri
         const deadline = payload.deadline ?? ((payload.questionStartTime ?? serverNow()) + payload.timeLimit * 1000);
         deadlineRef.current = deadline;
@@ -212,6 +204,9 @@ export default function StudentGamePage() {
                 const res = await fetch(`/api/game/state?pin=${pin}&playerId=${pid}`, { cache: 'no-store' });
                 if (!res.ok) return;
                 const data = await res.json();
+                // Sahifa qayta yuklansa ham ball va ketma-ketlik serverdan tiklanadi
+                const me = Array.isArray(data.players) ? data.players.find((p: { id: string }) => p.id === pid) : null;
+                if (me) { setTotalScore(me.score ?? 0); setStreak(me.streak ?? 0); }
 
                 if (data.status === 'lobby') { router.push('/play/waiting'); return; }
                 if (data.status === 'ended') {
@@ -280,7 +275,8 @@ export default function StudentGamePage() {
             clearTimer();
             setLeaderboard(payload.leaderboard);
             // Savol yopildi — kutib turgan natijani endi ko'rsatamiz
-            if (phaseRef.current === 'locked') {
+            // (natija va bu xabar bir vaqtda kelsa, phase hali yangilanmagan bo'lishi mumkin — pendingResult bo'yicha ham tekshiramiz)
+            if (phaseRef.current === 'locked' || pendingResultRef.current) {
                 if (!revealRef.current()) setPhase('between');
                 return;
             }
@@ -312,6 +308,7 @@ export default function StudentGamePage() {
                 pendingResultRef.current = r;
                 // Savol allaqachon yopilgan bo'lsa (oxirgi javob bergan o'quvchi) — kutmasdan ko'rsatamiz
                 if (questionEndedRef.current === questionIndexRef.current) { revealRef.current(); return; }
+                phaseRef.current = 'locked';
                 setPhase('locked');
                 return;
             }
@@ -337,6 +334,7 @@ export default function StudentGamePage() {
             if (!r) return false;
             pendingResultRef.current = null;
             clearTimer(); setResult(r); setTotalScore(r.totalScore); setStreak(r.streak);
+            phaseRef.current = 'feedback';
             setPhase('feedback');
             vibrate(r.correct ? [80, 40, 80] : 300);
             setTimeout(() => { setPhase('review'); startReviewTimer('between'); }, 2000);
@@ -405,14 +403,14 @@ export default function StudentGamePage() {
         await postAnswer({ optionIndex });
     };
 
-    // Submit sorted order
-    const handleSortSubmit = async (orderedIds: string[]) => {
-        if (sortSubmitted || phase !== 'question') return;
-        setSortSubmitted(true); vibrate(40);
-        // Map IDs back to indices
-        const submittedOrder = orderedIds.map(id => parseInt(id.replace('item-', '')));
-        await postAnswer({ submittedOrder });
-    };
+    // Mantiqiy zanjir: bloklarning server bergan ID lari tartib bilan
+    const handleOrderSubmit = useCallback((ids: string[], placed: number) => {
+        if (answeredRef.current || phaseRef.current !== 'question') return;
+        setOrderSubmitted(true);
+        void postAnswer({ order: ids, placed });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    const registerTimeout = useCallback((fn: () => void) => { timeoutSubmitRef.current = fn; }, []);
 
     // Submit match result when all pairs matched
     const handleMatchComplete = async (mr: MatchResult) => {
@@ -513,12 +511,12 @@ export default function StudentGamePage() {
                     </div>
                     {question.type === 'order' && (
                         <div className="glass px-2.5 py-1 rounded-xl">
-                            <span className="text-yellow-400 font-black text-xs">🔗 {t('orderGameBadge')}</span>
+                            <span className="text-yellow-400 font-black text-xs whitespace-nowrap">🔗 {t('orderGameBadge')}</span>
                         </div>
                     )}
                     {question.type === 'match' && (
                         <div className="glass px-2.5 py-1 rounded-xl">
-                            <span className="font-black text-xs" style={{ color: '#a78bfa' }}>💎 {t('matchGameBadge')}</span>
+                            <span className="font-black text-xs whitespace-nowrap" style={{ color: '#a78bfa' }}>💎 {t('matchGameBadge')}</span>
                         </div>
                     )}
                 </div>
@@ -530,13 +528,13 @@ export default function StudentGamePage() {
                             <span className="text-orange-400 font-black text-sm">{streak}</span>
                         </motion.div>
                     )}
-                    <div className="h-2 w-24 bg-white/10 rounded-full overflow-hidden">
+                    <div className="h-2 w-12 min-[400px]:w-24 bg-white/10 rounded-full overflow-hidden">
                         <div className="h-full rounded-full transition-all duration-1000" style={{ width: `${pct}%`, background: tColor }} />
                     </div>
                     <span className="font-black text-xl w-7 text-right" style={{ color: tColor }}>{timeLeft}</span>
                 </div>
                 <div className="glass px-2.5 py-1.5 rounded-xl">
-                    <span className="text-yellow-400 font-extrabold text-sm">{totalScore.toLocaleString()} 🏅</span>
+                    <span className="text-yellow-400 font-extrabold text-sm whitespace-nowrap">{totalScore.toLocaleString()} 🏅</span>
                 </div>
             </div>
 
@@ -568,23 +566,12 @@ export default function StudentGamePage() {
                 </div>
             ) : question.type === 'order' ? (
                 <div className="flex-1 overflow-y-auto pb-4">
-                    <SortGame
-                        question={question.text}
-                        items={sortItems}
-                        timeLeft={timeLeft}
-                        timeLimit={question.timeLimit}
-                        onSubmit={handleSortSubmit}
-                        result={result ? {
-                            correct: result.correct,
-                            points: result.points,
-                            streak: result.streak,
-                            streakFire: result.streakFire || false,
-                            // Server asl indekslarni yuboradi; elementlar esa o'quvchiga ko'rsatilgan pozitsiya bilan belgilangan
-                            correctOrder: result.correctOptions.map(i => `item-${result.shownOrder ? result.shownOrder.indexOf(i) : i}`),
-                            submittedOrder: (result.submittedOrder || []).map(i => `item-${result.shownOrder ? result.shownOrder.indexOf(i) : i}`),
-                            explanation: result.explanation,
-                        } : null}
-                        disabled={sortSubmitted}
+                    <OrderPlayer
+                        key={question.questionIndex}
+                        items={(question.items as OrderItem[] | undefined) ?? []}
+                        disabled={orderSubmitted}
+                        onSubmit={handleOrderSubmit}
+                        registerTimeout={registerTimeout}
                     />
                 </div>
             ) : (
@@ -624,20 +611,24 @@ export default function StudentGamePage() {
     );
 
     /* ── Feedback ── */
+    const partial = !!result && !result.correct && (result.fraction ?? 0) > 0;
     if ((phase === 'feedback' || phase === 'review') && result) return (
         <div className="bg-player min-h-screen flex flex-col items-center justify-center p-6 text-center space-y-5">
             {/* Result indicator */}
             <motion.div initial={{ scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
                 className="w-28 h-28 rounded-full flex items-center justify-center text-6xl"
                 style={{
-                    background: result.correct ? 'linear-gradient(135deg, #00E676, #009944)' : 'linear-gradient(135deg, #FF1744, #aa0030)',
-                    boxShadow: result.correct ? '0 0 60px rgba(0,230,118,0.5)' : '0 0 60px rgba(255,23,68,0.5)',
+                    background: result.correct ? 'linear-gradient(135deg, #00E676, #009944)' : partial ? 'linear-gradient(135deg, #FFD600, #c79a00)' : 'linear-gradient(135deg, #FF1744, #aa0030)',
+                    boxShadow: result.correct ? '0 0 60px rgba(0,230,118,0.5)' : partial ? '0 0 60px rgba(255,214,0,0.45)' : '0 0 60px rgba(255,23,68,0.5)',
                 }}>
-                {result.correct ? '✅' : '❌'}
+                {result.correct ? '✅' : partial ? '🟡' : '❌'}
             </motion.div>
 
             <div>
-                <h2 className="text-3xl font-black text-white">{result.correct ? t('correct') : t('incorrect')}</h2>
+                <h2 className="text-3xl font-black text-white">{result.correct ? t('correct') : partial ? t('orderPartial') : t('incorrect')}</h2>
+                {partial && (
+                    <p className="text-yellow-300 font-extrabold text-base mt-1">{t('orderAccuracy', { pct: Math.round((result.fraction ?? 0) * 100) })}</p>
+                )}
                 {result.correct && streak >= 3 && (
                     <motion.p animate={{ scale: [1, 1.15, 1] }} transition={{ repeat: 2, duration: 0.5 }}
                         className="text-orange-400 font-extrabold text-lg mt-1">
@@ -646,7 +637,7 @@ export default function StudentGamePage() {
                 )}
             </div>
 
-            {result.correct && (
+            {result.points > 0 && (
                 <div className="glass-blue px-8 py-4 rounded-2xl">
                     <p className="text-white/50 font-bold text-xs">{t('added')}</p>
                     <p className="text-4xl font-black" style={{ color: '#FFD600' }}>+{result.points}</p>
@@ -660,7 +651,10 @@ export default function StudentGamePage() {
                     className="w-full max-w-sm space-y-3">
                     <p className="text-white/50 font-bold text-xs tracking-widest">{t('answersGuide')}</p>
 
-                    {/* Options with highlight */}
+                    {result.questionType === 'order' ? (
+                        <OrderReview mine={result.mine} correctItems={result.correct ? undefined : result.correctItems} />
+                    ) : (
+                    /* Options with highlight */
                     <div className="space-y-2">
                         {optionOrder((result.options ?? []).length, result.questionType).map((ci, i) => {
                             const opt = result.options[ci];
@@ -680,6 +674,7 @@ export default function StudentGamePage() {
                             );
                         })}
                     </div>
+                    )}
 
                     {/* Explanation */}
                     {result.explanation && (
