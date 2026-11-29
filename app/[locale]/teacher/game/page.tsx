@@ -3,34 +3,24 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { getPusherClient } from '@/lib/pusherClient';
+import { serverNow, syncServerClock } from '@/lib/serverClock';
 import confetti from 'canvas-confetti';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { useSubscription } from '@/lib/subscriptionContext';
 import BlitzRaceBar from '@/components/BlitzRaceBar';
 import TeamRaceTrack, { type TeamData } from '@/components/TeamRaceTrack';
 import ReportQuestionButton from '@/components/bank/ReportQuestionButton';
-
-
+import HostQuestionView, { type HostQuestion } from '@/components/host/HostQuestionView';
+import HostRevealView, { type QuestionEndData } from '@/components/host/HostRevealView';
 
 interface LeaderboardEntry { nickname: string; avatar: string; score: number; streak: number; rank: number; }
-interface MatchPair { term: string; definition: string; }
-interface QuestionPayload {
-    questionIndex: number; total: number; text: string; options: string[];
-    type?: 'multiple' | 'truefalse' | 'order' | 'match' | 'blitz' | 'anagram';
-    pairs?: MatchPair[];
-    timeLimit: number; imageUrl?: string; questionStartTime?: number;
-}
-
-interface QuestionEndPayload { correctOptions: number[]; explanation?: string | null; options: string[]; leaderboard: LeaderboardEntry[]; isLastQuestion: boolean; }
+interface QuestionPayload extends HostQuestion { questionStartTime?: number; deadline?: number; }
+interface QuestionEndPayload extends QuestionEndData { leaderboard: LeaderboardEntry[]; teams?: TeamData[] | null; }
 interface Badge { nickname: string; avatar: string; badge: string; icon: string; desc: string; }
-interface GameEndPayload { leaderboard: LeaderboardEntry[]; badges: Badge[]; }
 
-const OPTION_COLORS = [
-    { cls: 'btn-red', icon: '🔴', label: 'A' }, { cls: 'btn-blue', icon: '🔵', label: 'B' },
-    { cls: 'btn-yellow', icon: '🟡', label: 'C' }, { cls: 'btn-green', icon: '🟢', label: 'D' },
-];
 const RANK_ICONS = ['🥇', '🥈', '🥉', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
 const RANK_COLORS = ['#FFD600', '#C0C0C0', '#CD7F32', ...Array(7).fill('rgba(255,255,255,0.25)')];
+const AUTO_NEXT_SECONDS = 8;
 
 function fireConfetti() {
     const end = Date.now() + 3500;
@@ -42,160 +32,192 @@ function fireConfetti() {
     })();
 }
 
+const post = (path: string, body: unknown) => fetch(`/api/game/${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+}).then(r => r.json().catch(() => ({}))).catch(() => ({}));
+
+/**
+ * O'qituvchi (proyektor) ekrani. Holat har doim serverdan tiklanadi — sahifa yangilansa, internet uzilsa yoki
+ * Pusher xabari yo'qolsa ham o'yin davom etadi. Taymer server vaqti bo'yicha; vaqt tugaganda savolni server
+ * o'z soati bo'yicha tekshirib yopadi.
+ */
 export default function TeacherGamePage() {
     const router = useRouter();
     const { isPro } = useSubscription();
-    const pinRef = useRef<string | null>(null);
-    const [phase, setPhase] = useState<'loading' | 'question' | 'leaderboard' | 'badges' | 'ended'>('loading');
+    const [pin, setPin] = useState('');
+    const [phase, setPhase] = useState<'loading' | 'question' | 'leaderboard' | 'badges'>('loading');
     const [question, setQuestion] = useState<QuestionPayload | null>(null);
     const [questionEnd, setQuestionEnd] = useState<QuestionEndPayload | null>(null);
     const [badges, setBadges] = useState<Badge[]>([]);
-    const [timeLeft, setTimeLeft] = useState(0);
-    const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-    const channelRef = useRef<any>(null);
     const [finalLeaderboard, setFinalLeaderboard] = useState<LeaderboardEntry[]>([]);
-    // Blitz race bar state
+    const [timeLeft, setTimeLeft] = useState(0);
+    const [answered, setAnswered] = useState({ count: 0, total: 0 });
     const [blitzLeaderboard, setBlitzLeaderboard] = useState<LeaderboardEntry[]>([]);
-    const [blitzAnsweredCount, setBlitzAnsweredCount] = useState(0);
-    const [blitzTotalPlayers, setBlitzTotalPlayers] = useState(0);
-    // Team mode state
     const [teams, setTeams] = useState<TeamData[]>([]);
     const [teamCombo, setTeamCombo] = useState<{ teamId: string; bonus: number } | null>(null);
-
-    // Auto-next timer state
-    const [autoNextTime, setAutoNextTime] = useState<number | null>(null);
-
-    // AI Voice synthesis
+    const [autoNext, setAutoNext] = useState<number | null>(null);
+    const [autoPaused, setAutoPaused] = useState(false);
     const [voiceEnabled, setVoiceEnabled] = useState(false);
-    const speakQuestion = useCallback((text: string) => {
+
+    const phaseRef = useRef(phase);
+    const questionRef = useRef<QuestionPayload | null>(null);
+    const voiceRef = useRef(false);
+    const timeoutSentRef = useRef<number>(-1);
+    useEffect(() => { phaseRef.current = phase; }, [phase]);
+    useEffect(() => { voiceRef.current = voiceEnabled; }, [voiceEnabled]);
+
+    const speak = useCallback((text: string) => {
         if (typeof window === 'undefined' || !window.speechSynthesis) return;
         window.speechSynthesis.cancel();
         const utt = new SpeechSynthesisUtterance(text);
-        utt.lang = 'uz-UZ';
-        utt.rate = 0.9;
-        utt.pitch = 1.0;
-        utt.volume = 1.0;
-        // Try to find Uzbek voice, fall back to default
+        utt.lang = 'uz-UZ'; utt.rate = 0.9;
         const voices = window.speechSynthesis.getVoices();
-        const uzVoice = voices.find(v => v.lang.startsWith('uz')) ||
-            voices.find(v => v.lang.startsWith('ru')) ||
-            voices[0];
-        if (uzVoice) utt.voice = uzVoice;
+        const v = voices.find(x => x.lang.startsWith('uz')) || voices.find(x => x.lang.startsWith('ru')) || voices[0];
+        if (v) utt.voice = v;
         window.speechSynthesis.speak(utt);
     }, []);
 
-    const clearTimer = () => { if (timerRef.current) clearInterval(timerRef.current); };
+    const showQuestion = useCallback((q: QuestionPayload, answeredCount = 0, totalPlayers?: number) => {
+        const same = questionRef.current?.questionIndex === q.questionIndex && phaseRef.current === 'question';
+        questionRef.current = q;
+        setQuestion(q);
+        setQuestionEnd(null);
+        setAutoNext(null);
+        setPhase('question');
+        phaseRef.current = 'question';
+        setAnswered(a => ({ count: same ? Math.max(a.count, answeredCount) : answeredCount, total: totalPlayers ?? a.total }));
+        if (!same && voiceRef.current) speak(q.text);
+    }, [speak]);
 
-    const startTimer = useCallback((seconds: number, pin: string) => {
-        clearTimer();
-        setTimeLeft(seconds);
-        timerRef.current = setInterval(() => {
-            setTimeLeft(prev => {
-                if (prev <= 1) {
-                    clearTimer();
-                    fetch('/api/game/end-question', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) });
-                    return 0;
-                }
-                return prev - 1;
-            });
-        }, 1000);
+    const showEnd = useCallback((payload: QuestionEndPayload) => {
+        if (typeof window !== 'undefined') window.speechSynthesis?.cancel();
+        setQuestionEnd(payload);
+        if (payload.teams) setTeams(payload.teams);
+        setPhase('leaderboard');
+        phaseRef.current = 'leaderboard';
+        setAutoNext(payload.isLastQuestion ? null : AUTO_NEXT_SECONDS);
+    }, []);
+
+    const showGameEnd = useCallback((lb: LeaderboardEntry[], bs: Badge[]) => {
+        if (phaseRef.current === 'badges') return;
+        setFinalLeaderboard(lb); setBadges(bs || []); setPhase('badges');
+        phaseRef.current = 'badges';
+        setTimeout(fireConfetti, 300);
     }, []);
 
     useEffect(() => {
-        const pin = sessionStorage.getItem('gamePin');
-        if (!pin) { router.push('/teacher/create'); return; }
-        pinRef.current = pin;
+        const p = sessionStorage.getItem('gamePin');
+        if (!p) { router.push('/teacher/create'); return; }
+        setPin(p);
+        syncServerClock();
+
+        let starting = false;
+        const resync = async () => {
+            try {
+                const res = await fetch(`/api/game/state?pin=${p}`, { cache: 'no-store' });
+                if (res.status === 404) { router.push('/teacher/create'); return; }
+                if (!res.ok) return;
+                const data = await res.json();
+                if (data.teamScores) setTeams(data.teamScores);
+                if (data.status === 'lobby') {
+                    if (!starting) { starting = true; await post('start', { pin: p }); starting = false; }
+                    return;
+                }
+                if (data.status === 'ended') { showGameEnd(data.leaderboard ?? [], data.badges ?? []); return; }
+                if (data.status === 'question' && data.currentQuestion) {
+                    showQuestion(data.currentQuestion, data.answeredCount ?? 0, data.players?.length ?? 0);
+                } else if (data.status === 'leaderboard' && data.questionEnd) {
+                    questionRef.current = data.currentQuestion ?? questionRef.current;
+                    if (data.currentQuestion) setQuestion(data.currentQuestion);
+                    if (phaseRef.current !== 'leaderboard') showEnd(data.questionEnd);
+                }
+            } catch { /* tarmoq yo'q — keyingi urinishda */ }
+        };
+
         const pusher = getPusherClient();
-        channelRef.current = pusher.subscribe(`game-${pin}`);
-
-        channelRef.current.bind('question-start', (payload: QuestionPayload) => {
-            setQuestion(payload); setPhase('question'); setQuestionEnd(null);
-            // Reset blitz state on new question
-            if (payload.type === 'blitz') {
-                setBlitzAnsweredCount(0);
-            }
-            startTimer(payload.timeLimit, pin);
-            if (voiceEnabled) speakQuestion(payload.text);
+        const gameCh = pusher.subscribe(`game-${p}`);
+        const hostCh = pusher.subscribe(`host-${p}`);
+        gameCh.bind('pusher:subscription_succeeded', resync);
+        pusher.connection.bind('connected', resync);
+        gameCh.bind('question-start', (q: QuestionPayload) => showQuestion(q, 0));
+        gameCh.bind('question-end', (payload: QuestionEndPayload) => showEnd(payload));
+        gameCh.bind('game-end', ({ leaderboard, badges: bs }: { leaderboard: LeaderboardEntry[]; badges: Badge[] }) => showGameEnd(leaderboard, bs));
+        gameCh.bind('blitz-answer-update', (d: { leaderboard: LeaderboardEntry[]; answeredCount: number; totalPlayers: number }) => {
+            setBlitzLeaderboard(d.leaderboard);
+            setAnswered({ count: d.answeredCount, total: d.totalPlayers });
         });
-        // Blitz race bar: live updates as players answer
-        channelRef.current.bind('blitz-answer-update', (data: { leaderboard: LeaderboardEntry[]; answeredCount: number; totalPlayers: number }) => {
-            setBlitzLeaderboard(data.leaderboard);
-            setBlitzAnsweredCount(data.answeredCount);
-            setBlitzTotalPlayers(data.totalPlayers);
+        gameCh.bind('team-assigned', (d: { teams: TeamData[] }) => setTeams(d.teams));
+        gameCh.bind('team-update', (d: { teams: TeamData[]; combo?: { teamId: string; bonus: number } | null }) => {
+            setTeams(d.teams);
+            if (d.combo) { setTeamCombo(d.combo); setTimeout(() => setTeamCombo(null), 2500); }
         });
-        // Team mode listeners
-        channelRef.current.bind('team-assigned', (data: { teams: TeamData[] }) => {
-            setTeams(data.teams);
-        });
-        channelRef.current.bind('team-update', (data: { teams: TeamData[]; combo?: { teamId: string; bonus: number } | null }) => {
-            setTeams(data.teams);
-            if (data.combo) {
-                setTeamCombo(data.combo);
-                setTimeout(() => setTeamCombo(null), 2500);
-            }
+        hostCh.bind('player-answered', (d: { answeredCount?: number; totalPlayers?: number }) => {
+            if (d.answeredCount !== undefined) setAnswered({ count: d.answeredCount, total: d.totalPlayers ?? 0 });
         });
 
-        // Initialize countdown when reaching the leaderboard phase
-        channelRef.current.bind('question-end', (payload: QuestionEndPayload) => {
-            clearTimer();
+        const onVisible = () => { if (document.visibilityState === 'visible') resync(); };
+        document.addEventListener('visibilitychange', onVisible);
+        window.addEventListener('online', resync);
+        // Zaxira: Pusher xabari yo'qolsa ham ekran 4 soniyada tiklanadi
+        const poll = setInterval(resync, 4000);
+        resync();
+
+        return () => {
+            pusher.unsubscribe(`game-${p}`); pusher.unsubscribe(`host-${p}`);
+            pusher.connection.unbind('connected', resync);
+            document.removeEventListener('visibilitychange', onVisible);
+            window.removeEventListener('online', resync);
+            clearInterval(poll);
             if (typeof window !== 'undefined') window.speechSynthesis?.cancel();
-            setQuestionEnd(payload);
-            setPhase('leaderboard');
-            if (!payload.isLastQuestion) {
-                setAutoNextTime(5);
-            } else {
-                setAutoNextTime(null);
-            }
-        });
-        channelRef.current.bind('game-end', (payload: GameEndPayload) => {
-            clearTimer(); setFinalLeaderboard(payload.leaderboard); setBadges(payload.badges || []); setPhase('badges');
-            setTimeout(fireConfetti, 300);
-        });
-        channelRef.current.bind('pusher:subscription_succeeded', () => {
-            fetch('/api/game/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) });
-        });
+        };
+    }, [router, showQuestion, showEnd, showGameEnd]);
 
-        return () => { pusher.unsubscribe(`game-${pin}`); clearTimer(); if (typeof window !== 'undefined') window.speechSynthesis?.cancel(); };
-    }, [router, startTimer, voiceEnabled, speakQuestion]);
-
-    // Handle auto-next timer
+    // Savol taymeri: server muddati bo'yicha; tugaganda serverdan yopishni so'raymiz (server o'zi tekshiradi)
     useEffect(() => {
-        if (autoNextTime === null || phase !== 'leaderboard') return;
-        if (autoNextTime <= 0) {
-            handleNext();
-            setAutoNextTime(null);
-            return;
-        }
-        const timer = setTimeout(() => {
-            setAutoNextTime(prev => (prev !== null ? prev - 1 : null));
-        }, 1000);
-        return () => clearTimeout(timer);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [autoNextTime, phase]);
+        if (phase !== 'question' || !question) return;
+        const deadline = question.deadline ?? ((question.questionStartTime ?? serverNow()) + question.timeLimit * 1000);
+        const tick = () => {
+            const left = Math.max(0, Math.ceil((deadline - serverNow()) / 1000));
+            setTimeLeft(left);
+            if (left === 0 && timeoutSentRef.current !== question.questionIndex) {
+                timeoutSentRef.current = question.questionIndex;
+                const ask = async () => {
+                    const r = await post('end-question', { pin, questionIndex: question.questionIndex, onTimeout: true });
+                    // Server hali muddat o'tmagan desa (soatlar farqi) — biroz kutib qayta so'raymiz
+                    if (r?.early && phaseRef.current === 'question') setTimeout(ask, Math.min(3000, (r.retryInMs ?? 500) + 100));
+                };
+                ask();
+            }
+        };
+        tick();
+        const t = setInterval(tick, 250);
+        return () => clearInterval(t);
+    }, [phase, question, pin]);
 
-    const handleNext = async () => {
-        const pin = pinRef.current; if (!pin) return;
-        setAutoNextTime(null); // Clear timer to prevent double submission
-        await fetch('/api/game/next', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) });
-    };
+    const handleNext = useCallback(async () => {
+        const idx = questionRef.current?.questionIndex;
+        setAutoNext(null);
+        if (!pin) return;
+        await post('next', { pin, fromIndex: idx });
+    }, [pin]);
+
+    // Avtomatik keyingi savol (to'xtatib qo'yish mumkin)
+    useEffect(() => {
+        if (autoNext === null || phase !== 'leaderboard' || autoPaused) return;
+        if (autoNext <= 0) { handleNext(); return; }
+        const t = setTimeout(() => setAutoNext(n => (n !== null ? n - 1 : null)), 1000);
+        return () => clearTimeout(t);
+    }, [autoNext, phase, autoPaused, handleNext]);
 
     const handlePlayAgain = async () => {
-        const pin = pinRef.current; if (!pin) return;
-        try {
-            await fetch('/api/game/reset-for-continue', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ pin })
-            });
-            router.push(`/teacher/create?continuePin=${pin}`);
-        } catch (err) {
-            console.error(err);
-        }
+        if (!pin) return;
+        await post('reset-for-continue', { pin });
+        router.push(`/teacher/create?continuePin=${pin}`);
     };
 
     const pct = question ? (timeLeft / question.timeLimit) * 100 : 100;
     const tColor = !question ? '#0056b3' : timeLeft > question.timeLimit * 0.6 ? '#00E676' : timeLeft > question.timeLimit * 0.3 ? '#FFD600' : '#FF1744';
 
-    /* ── Loading ── */
     if (phase === 'loading') return (
         <div className="bg-host min-h-screen flex items-center justify-center">
             <div className="text-center glass p-14 rounded-3xl">
@@ -205,65 +227,23 @@ export default function TeacherGamePage() {
         </div>
     );
 
-    /* ── Blitz Question Phase — full BlitzRaceBar takeover ── */
+    /* ── Blitz (eski) — poyga paneli ── */
     if (phase === 'question' && question?.type === 'blitz') return (
         <BlitzRaceBar
             leaderboard={blitzLeaderboard}
-            answeredCount={blitzAnsweredCount}
-            totalPlayers={blitzTotalPlayers}
+            answeredCount={answered.count}
+            totalPlayers={answered.total}
             questionIndex={question.questionIndex}
             total={question.total}
             timeLeft={timeLeft}
             timeLimit={question.timeLimit}
             questionText={question.text}
-            pin={typeof window !== 'undefined' ? sessionStorage.getItem('gamePin') || '' : ''}
-            onSkip={async () => {
-                const pin = typeof window !== 'undefined' ? sessionStorage.getItem('gamePin') || '' : '';
-                await fetch('/api/game/blitz-next', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ pin, fromIndex: question.questionIndex }),
-                });
-            }}
+            pin={pin}
+            onSkip={() => post('blitz-next', { pin, fromIndex: question.questionIndex })}
         />
     );
 
-    /* ── Anagram Question Phase — projector view ── */
-    if (phase === 'question' && question?.type === 'anagram') return (
-        <div className="bg-host min-h-screen flex flex-col items-center justify-center gap-8 p-8"
-            style={{
-                background: question.imageUrl
-                    ? `linear-gradient(to bottom, rgba(10,15,40,0.93) 0%, rgba(10,15,40,0.88) 100%), url(${question.imageUrl}) center/cover no-repeat`
-                    : undefined,
-            }}>
-            <div className="glass px-5 py-2 rounded-xl flex items-center gap-2" style={{ border: '1px solid rgba(99,102,241,0.4)' }}>
-                <span className="text-2xl">🔐</span>
-                <span className="font-black tracking-widest" style={{ color: '#818cf8' }}>YASHIRIN KOD</span>
-                <span className="text-white/40 font-bold text-sm ml-2">Savol {question.questionIndex + 1}/{question.total}</span>
-            </div>
-            <h2 className="text-3xl md:text-5xl font-black text-white text-center leading-tight max-w-4xl"
-                style={{ textShadow: '0 2px 24px rgba(0,0,0,0.6)' }}>{question.text}</h2>
-            {/* Timer */}
-            <div className="flex items-center gap-4">
-                <div className="relative w-20 h-20">
-                    <svg className="absolute" width="80" height="80" viewBox="0 0 80 80">
-                        <circle cx="40" cy="40" r="34" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="6" />
-                        <circle cx="40" cy="40" r="34" fill="none" stroke={tColor} strokeWidth="6" strokeLinecap="round"
-                            strokeDasharray={`${2 * Math.PI * 34}`}
-                            strokeDashoffset={`${2 * Math.PI * 34 * (1 - pct / 100)}`}
-                            className="timer-ring" />
-                    </svg>
-                    <span className="absolute inset-0 flex items-center justify-center font-black text-2xl" style={{ color: tColor }}>{timeLeft}</span>
-                </div>
-            </div>
-            <motion.p
-                animate={{ opacity: [0.4, 0.9, 0.4] }} transition={{ repeat: Infinity, duration: 1.5 }}
-                className="text-white/50 font-bold text-lg">
-                🔐 Talabalar so&apos;zni tiklashmoqda...
-            </motion.p>
-        </div>
-    );
-
-    /* ── Question Phase ── */
+    /* ── Savol ── */
     if (phase === 'question' && question) return (
         <div className="bg-host min-h-screen flex flex-col">
             <div className="flex items-center justify-between px-8 py-4 border-b border-white/10">
@@ -274,8 +254,12 @@ export default function TeacherGamePage() {
                         <span className="text-white font-extrabold">{question.questionIndex + 1}</span>
                         <span className="text-white/40 font-bold"> / {question.total}</span>
                     </div>
+                    <div className="glass px-4 py-1.5 rounded-xl">
+                        <span className="text-white/50 font-bold text-sm">Javob: </span>
+                        <span className="text-white font-extrabold">{answered.count}</span>
+                        {answered.total > 0 && <span className="text-white/40 font-bold"> / {answered.total}</span>}
+                    </div>
                 </div>
-                {/* Timer ring */}
                 <div className="relative">
                     <svg width="90" height="90" className="-rotate-90">
                         <circle cx="45" cy="45" r="38" fill="none" stroke="rgba(255,255,255,0.1)" strokeWidth="7" />
@@ -290,7 +274,7 @@ export default function TeacherGamePage() {
                     <button onClick={() => {
                         const next = !voiceEnabled;
                         setVoiceEnabled(next);
-                        if (!next && typeof window !== 'undefined') window.speechSynthesis?.cancel();
+                        if (next) speak(question.text); else window.speechSynthesis?.cancel();
                     }}
                         className="flex items-center gap-1.5 px-3 py-2 rounded-xl font-bold text-sm transition-all hover:scale-105"
                         style={{
@@ -300,85 +284,29 @@ export default function TeacherGamePage() {
                         }}>
                         {voiceEnabled ? '🎙️' : '🔇'} AI Ovoz
                     </button>
+                    <button onClick={() => post('end-question', { pin, questionIndex: question.questionIndex })}
+                        className="px-3 py-2 rounded-xl font-bold text-sm text-white/60 hover:text-white transition-colors"
+                        style={{ background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.15)' }}>
+                        ⏭ Yakunlash
+                    </button>
                     <div className="glass px-5 py-2 rounded-xl">
                         <span className="text-white/50 text-sm font-bold">PIN: </span>
-                        <span className="text-yellow-400 font-black text-xl tracking-widest">{typeof window !== 'undefined' ? sessionStorage.getItem('gamePin') || '' : ''}</span>
+                        <span className="text-yellow-400 font-black text-xl tracking-widest">{pin}</span>
                     </div>
                 </div>
             </div>
 
             <div className="flex-1 flex flex-col items-center justify-center gap-8 px-8 md:px-16 py-8">
-                {/* Question type badge */}
-                <div className="flex items-center gap-2 mb-2">
-                    {question.type === 'match' && (
-                        <div className="glass px-3 py-1 rounded-xl">
-                            <span className="font-black text-sm" style={{ color: '#a78bfa' }}>💎 TERMINLAR JANGI</span>
-                        </div>
-                    )}
-                    {question.type === 'order' && (
-                        <div className="glass px-3 py-1 rounded-xl">
-                            <span className="text-yellow-400 font-black text-sm">🔗 MANTIQIY ZANJIR</span>
-                        </div>
-                    )}
-                </div>
-
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                {question.imageUrl && <img src={question.imageUrl} alt="" loading="lazy" decoding="async" className="max-h-52 rounded-3xl object-cover shadow-2xl" />}
+                {question.imageUrl && <img src={question.imageUrl} alt="" className="max-h-52 rounded-3xl object-cover shadow-2xl" />}
                 <h2 className="text-3xl md:text-5xl font-black text-white text-center leading-tight max-w-5xl"
                     style={{ textShadow: '0 2px 24px rgba(0,0,0,0.6)' }}>{question.text}</h2>
-
-                {/* Match type — show pair preview on host screen */}
-                {question.type === 'match' && question.pairs && (
-                    <div className="w-full max-w-3xl">
-                        <div className="grid grid-cols-2 gap-3">
-                            {question.pairs.slice(0, 4).map((p, i) => (
-                                <div key={i} className="glass p-3 rounded-xl flex items-center gap-3 opacity-70">
-                                    <span className="text-2xl">💎</span>
-                                    <div>
-                                        <p className="text-blue-300 font-black text-sm">{p.term}</p>
-                                        <p className="text-purple-300 font-bold text-xs opacity-70">{p.definition}</p>
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                        {question.pairs.length > 4 && (
-                            <p className="text-white/30 text-center text-sm font-bold mt-2">+{question.pairs.length - 4} ta juft ko&apos;rsatilmadi</p>
-                        )}
-                        <motion.p
-                            animate={{ opacity: [0.4, 0.9, 0.4] }} transition={{ repeat: Infinity, duration: 1.5 }}
-                            className="text-center text-white/50 font-bold text-lg mt-4">
-                            ⏳ Talabalar juftliklarni taqashtirmoqda...
-                        </motion.p>
-                    </div>
-                )}
-
-                {/* Order type — waiting message */}
-                {question.type === 'order' && (
-                    <motion.p
-                        animate={{ opacity: [0.4, 0.9, 0.4] }} transition={{ repeat: Infinity, duration: 1.5 }}
-                        className="text-center text-white/50 font-bold text-2xl">
-                        ⏳ Talabalar tartiblab javob bermoqda...
-                    </motion.p>
-                )}
-
-                {/* MCQ/TF — show option grid as before */}
-                {(question.type === 'multiple' || question.type === 'truefalse' || !question.type) && (
-                    <div className="grid grid-cols-2 gap-5 w-full max-w-5xl">
-                        {question.options.map((opt, i) => (
-                            <div key={i} className={`btn-answer text-xl md:text-2xl justify-start`}>
-                                <span className="text-3xl">{OPTION_COLORS[i].icon}</span>
-                                <span className="font-extrabold mr-2">{OPTION_COLORS[i].label}.</span>
-                                <span>{opt}</span>
-                            </div>
-                        ))}
-                    </div>
-                )}
+                <HostQuestionView q={question} />
             </div>
             <div className="h-2 bg-white/10">
-                <div className="h-full transition-all duration-1000" style={{ width: `${pct}%`, background: tColor, boxShadow: `0 0 14px ${tColor}` }} />
+                <div className="h-full transition-all duration-300" style={{ width: `${pct}%`, background: tColor, boxShadow: `0 0 14px ${tColor}` }} />
             </div>
 
-            {/* Team Race Track — fixed right overlay during question */}
             {teams.length > 0 && (
                 <div className="fixed right-4 top-24 w-72 z-30">
                     <TeamRaceTrack
@@ -387,67 +315,69 @@ export default function TeacherGamePage() {
                         combo={teamCombo}
                         isPro={isPro}
                         phase="question"
-                        onShield={async (teamId) => {
-                            const pin = typeof window !== 'undefined' ? sessionStorage.getItem('gamePin') || '' : '';
-                            await fetch('/api/game/team-shield', {
-                                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ pin, teamId }),
-                            });
-                        }}
+                        onShield={teamId => post('team-shield', { pin, teamId })}
                     />
                 </div>
             )}
         </div>
     );
 
-    /* ── Leaderboard ── */
+    /* ── Savol yakuni: to'g'ri javob + statistika + reyting ── */
     if (phase === 'leaderboard' && questionEnd) return (
         <div className="bg-host min-h-screen flex flex-col items-center justify-center gap-6 p-8">
-            {questionEnd.explanation && (
-                <div className="glass-blue w-full max-w-2xl px-7 py-5 rounded-2xl border border-blue-500/30">
-                    <p className="text-blue-300 font-bold text-xs tracking-widest mb-1">💡 BILASIZMI?</p>
-                    <p className="text-white font-semibold text-base">{questionEnd.explanation}</p>
+            {question && <p className="text-white/60 font-bold text-xl text-center max-w-4xl">{question.text}</p>}
+            <HostRevealView end={questionEnd} />
+
+            {teams.length > 0 && (
+                <div className="w-full max-w-2xl flex flex-wrap justify-center gap-3">
+                    {[...teams].sort((a, b) => b.score - a.score).map((t, i) => (
+                        <div key={t.id} className="glass px-4 py-2 rounded-xl flex items-center gap-2" style={{ border: `1px solid ${t.color}66` }}>
+                            <span>{RANK_ICONS[i]}</span><span>{t.emoji}</span>
+                            <span className="text-white font-bold">{t.name}</span>
+                            <span className="font-black" style={{ color: t.color }}>{t.score.toLocaleString()}</span>
+                        </div>
+                    ))}
                 </div>
             )}
-            <div className="flex items-center gap-3 mb-2">
-                <h2 className="text-4xl font-black text-white">🏆 Reyting</h2>
-            </div>
+
+            <h2 className="text-3xl font-black text-white">🏆 Reyting</h2>
             <div className="w-full max-w-2xl space-y-3">
                 {questionEnd.leaderboard.map((e, i) => (
-                    <motion.div key={i} initial={{ x: -40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={{ delay: i * 0.08 }}
+                    <motion.div key={e.nickname} initial={{ x: -40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={{ delay: i * 0.06 }}
                         className="flex items-center gap-5 p-4 rounded-2xl"
                         style={{ background: 'rgba(0,86,179,0.12)', border: `1px solid ${RANK_COLORS[i]}44` }}>
                         <span className="text-3xl">{RANK_ICONS[i]}</span>
                         <span className="text-3xl">{e.avatar}</span>
                         <span className="flex-1 text-white font-extrabold text-xl">{e.nickname}</span>
-                        {e.streak >= 3 && (
-                            <motion.div animate={{ scale: [1, 1.2, 1] }} transition={{ repeat: Infinity, duration: 0.8 }}
-                                className="flex items-center gap-1">
-                                <span className="text-2xl">🔥</span>
-                                <span className="text-orange-400 font-black">{e.streak}</span>
-                            </motion.div>
-                        )}
+                        {e.streak >= 3 && <span className="text-orange-400 font-black">🔥{e.streak}</span>}
                         <span className="font-black text-2xl" style={{ color: RANK_COLORS[i] }}>{e.score.toLocaleString()}</span>
                     </motion.div>
                 ))}
             </div>
-            <button onClick={handleNext} className="btn-primary text-xl px-10 py-5 flex items-center justify-center gap-2 transition-all">
-                {questionEnd.isLastQuestion ? '🏁 Yakunlash' : `➡️ Keyingi Savol ${autoNextTime !== null ? `(${autoNextTime}s)` : ''}`}
-            </button>
+            <div className="flex items-center gap-3">
+                <button onClick={handleNext} className="btn-primary text-xl px-10 py-5 flex items-center justify-center gap-2 transition-all">
+                    {questionEnd.isLastQuestion ? '🏁 Yakunlash' : `➡️ Keyingi savol${autoNext !== null && !autoPaused ? ` (${autoNext}s)` : ''}`}
+                </button>
+                {autoNext !== null && (
+                    <button onClick={() => setAutoPaused(v => !v)} className="px-4 py-5 rounded-2xl font-bold text-white/60 hover:text-white"
+                        style={{ background: 'rgba(255,255,255,0.07)' }}>
+                        {autoPaused ? '▶️ Davom' : '⏸ Toʻxtatish'}
+                    </button>
+                )}
+            </div>
             {question && (question.type ?? 'multiple') === 'multiple' && (
                 <ReportQuestionButton key={question.questionIndex} questionText={question.text} />
             )}
         </div>
     );
 
-    /* ── Badges Screen ── */
+    /* ── O'yin yakuni ── */
     if (phase === 'badges') return (
         <div className="bg-host min-h-screen flex flex-col items-center justify-center p-8 text-center">
             <motion.div initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="text-8xl mb-4">🏆</motion.div>
             <h1 className="text-5xl font-black text-white mb-1">O&apos;yin Tugadi!</h1>
             <p className="text-white/40 mb-8 font-bold">Mukofotlar marosimi</p>
 
-            {/* Badges */}
             {badges.length > 0 && (
                 <div className="flex flex-wrap justify-center gap-4 mb-8 w-full max-w-3xl">
                     {badges.map((b, i) => (
@@ -463,7 +393,6 @@ export default function TeacherGamePage() {
                 </div>
             )}
 
-            {/* Top 5 podium */}
             <div className="w-full max-w-xl space-y-3 mb-8">
                 {finalLeaderboard.slice(0, 5).map((e, i) => (
                     <motion.div key={i} initial={{ x: -40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={{ delay: badges.length * 0.3 + i * 0.12 }}

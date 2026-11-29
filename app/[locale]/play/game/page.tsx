@@ -19,8 +19,8 @@ interface QuestionPayload {
     optionImages?: string[]; type?: 'multiple' | 'truefalse' | 'order' | 'match' | 'blitz' | 'anagram';
     pairs?: MatchPair[];
     anagramScrambled?: string; anagramWordLength?: number;
-    timeLimit: number; imageUrl?: string; questionStartTime?: number;
-
+    timeLimit: number; imageUrl?: string; questionStartTime?: number; deadline?: number;
+    [key: string]: unknown; // yangi modullarning qo'shimcha maydonlari
 }
 interface AnswerResult {
     correct: boolean; points: number; totalScore: number; streak: number;
@@ -106,6 +106,9 @@ export default function StudentGamePage() {
     const pendingResultRef = useRef<AnswerResult | null>(null);
     const revealRef = useRef<() => boolean>(() => false);
     const questionEndedRef = useRef<number>(-1); // qaysi savol yopilgani (natija keyin kelsa — darhol ochiladi)
+    // O'yin komponenti shu yerga "joriy holatni yuborish" funksiyasini qo'yadi — vaqt tugashidan oldin avtomatik chaqiriladi
+    const timeoutSubmitRef = useRef<(() => void) | null>(null);
+    const deadlineRef = useRef<number>(0);
 
     /** Har bir o'quvchida variantlar o'z tartibida (ID + savol raqami bo'yicha barqaror) — yonidagining "B"si yordam bermaydi. */
     const optionOrder = (len: number, type?: string | null) =>
@@ -154,13 +157,33 @@ export default function StudentGamePage() {
             })));
         }
         // Telefon soati emas, server soati bo'yicha — soati noto'g'ri telefonda ham taymer to'g'ri
-        const elapsed = payload.questionStartTime ? Math.floor((serverNow() - payload.questionStartTime) / 1000) : 0;
-        const rem = Math.min(payload.timeLimit, Math.max(1, payload.timeLimit - elapsed));
-        setTimeLeft(rem);
+        const deadline = payload.deadline ?? ((payload.questionStartTime ?? serverNow()) + payload.timeLimit * 1000);
+        deadlineRef.current = deadline;
+        timeoutSubmitRef.current = null;
         timerDoneRef.current = false;
-        timerRef.current = setInterval(() => {
-            setTimeLeft(prev => { if (prev <= 1) { clearTimer(); timerDoneRef.current = true; return 0; } return prev - 1; });
-        }, 1000);
+        let autoSubmitted = false;
+        let closeAsked = false;
+        const qIndex = payload.questionIndex;
+        const tick = () => {
+            const msLeft = deadline - serverNow();
+            setTimeLeft(Math.min(payload.timeLimit, Math.max(0, Math.ceil(msLeft / 1000))));
+            // Vaqt tugashidan sal oldin: chala bo'lsa ham joriy holat yuboriladi (qisman ball)
+            if (!autoSubmitted && msLeft <= 400 && !answeredRef.current && timeoutSubmitRef.current) {
+                autoSubmitted = true;
+                timeoutSubmitRef.current();
+            }
+            if (msLeft <= 0) timerDoneRef.current = true;
+            // O'qituvchi ekrani yopiq bo'lsa ham savol yopilsin: server o'z soati bo'yicha tekshiradi
+            if (!closeAsked && msLeft <= -(1600 + Math.random() * 2500)) {
+                closeAsked = true;
+                fetch('/api/game/end-question', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ pin: pinRef.current, questionIndex: qIndex, onTimeout: true }),
+                }).catch(() => {});
+            }
+        };
+        tick();
+        timerRef.current = setInterval(tick, 250);
         vibrate(30);
     };
 
@@ -639,9 +662,9 @@ export default function StudentGamePage() {
 
                     {/* Options with highlight */}
                     <div className="space-y-2">
-                        {optionOrder(result.options.length, result.questionType).map((ci, i) => {
+                        {optionOrder((result.options ?? []).length, result.questionType).map((ci, i) => {
                             const opt = result.options[ci];
-                            const isCorrect = result.correctOptions.includes(ci);
+                            const isCorrect = (result.correctOptions ?? []).includes(ci);
                             const isSelected = ci === result.selectedOption;
                             let bg = 'rgba(255,255,255,0.06)'; let border = 'transparent'; let textColor = 'rgba(255,255,255,0.4)';
                             if (isCorrect) { bg = 'rgba(0,230,118,0.15)'; border = '#00E676'; textColor = '#00E676'; }

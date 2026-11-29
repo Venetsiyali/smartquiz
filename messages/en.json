@@ -63,7 +63,7 @@
     "match": {
       "name": "Battle of Terms",
       "sub": "Matching Game",
-      "badge": "PRO",
+      "badge": "FREE",
       "desc": "Connect pairs. Perfect for mastering terms and definitions."
     },
     "blitz": {
@@ -75,13 +75,13 @@
     "anagram": {
       "name": "Hidden Code",
       "sub": "Anagram",
-      "badge": "PRO",
+      "badge": "FREE",
       "desc": "Uncover the hidden word from scrambled letters. Speed & smarts!"
     },
     "team": {
       "name": "Team Rescue",
       "sub": "Team Mode",
-      "badge": "PRO",
+      "badge": "FREE",
       "desc": "Win together! Build combos, use shields, stop opponents."
     },
     "card": {

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { awardGameXP, collectGameXP, type GameXPAward } from '@/lib/gamification/xp';
 import { pusherServer, triggerAll, type PusherEvent } from '@/lib/pusher';
-import { getRoom, withRoom, getLeaderboard, computeBadges, prepareCurrentQuestion, questionPayload } from '@/lib/gameState';
+import { getRoom, withRoom, getLeaderboard, computeBadges, beginQuestion, questionPayload } from '@/lib/gameState';
 
 export async function POST(req: Request) {
     const { pin, fromIndex }: { pin: string; fromIndex?: number } = await req.json();
@@ -27,8 +27,9 @@ export async function POST(req: Request) {
                 return { events: [], skipped: true };
             }
 
-            fresh.currentQuestionIndex += 1;
-            if (fresh.currentQuestionIndex >= fresh.questions.length) {
+            const nextIndex = fresh.currentQuestionIndex + 1;
+            if (nextIndex >= fresh.questions.length) {
+                fresh.currentQuestionIndex = nextIndex;
                 fresh.status = 'ended';
                 return {
                     ended: true,
@@ -41,10 +42,7 @@ export async function POST(req: Request) {
                 };
             }
 
-            fresh.status = 'question';
-            fresh.questionStartTime = Date.now();
-            fresh.answeredPlayerIds = [];
-            prepareCurrentQuestion(fresh);
+            beginQuestion(fresh, nextIndex);
 
             const q = fresh.questions[fresh.currentQuestionIndex];
             return {

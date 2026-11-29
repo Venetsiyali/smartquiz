@@ -1,12 +1,18 @@
 import Pusher from 'pusher';
+import { devPusherServer } from '@/lib/dev/realtimeBus';
 
-export const pusherServer = new Pusher({
-    appId: process.env.PUSHER_APP_ID!,
-    key: process.env.NEXT_PUBLIC_PUSHER_KEY!,
-    secret: process.env.PUSHER_SECRET!,
-    cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
-    useTLS: true,
-});
+/** Lokal ishlab chiqishda Pusher kalitlari bo'lmasa — xotiradagi shina (SSE). Production'da hech qachon. */
+export const DEV_REALTIME = process.env.NODE_ENV !== 'production' && !process.env.PUSHER_APP_ID;
+
+export const pusherServer: Pick<Pusher, 'trigger' | 'triggerBatch'> = DEV_REALTIME
+    ? (devPusherServer as unknown as Pick<Pusher, 'trigger' | 'triggerBatch'>)
+    : new Pusher({
+        appId: process.env.PUSHER_APP_ID!,
+        key: process.env.NEXT_PUBLIC_PUSHER_KEY!,
+        secret: process.env.PUSHER_SECRET!,
+        cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
+        useTLS: true,
+    });
 
 export interface PusherEvent { channel: string; name: string; data: unknown }
 

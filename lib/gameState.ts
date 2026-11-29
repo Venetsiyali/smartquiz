@@ -1,9 +1,16 @@
 import { Redis } from '@upstash/redis';
+import { memoryRedis } from '@/lib/dev/memoryRedis';
+import { getModule } from '@/lib/games';
 
-export const redis = new Redis({
-    url: process.env.UPSTASH_REDIS_REST_URL!,
-    token: process.env.UPSTASH_REDIS_REST_TOKEN!,
-});
+// Lokal ishlab chiqishda Upstash kaliti bo'lmasa — xotiradagi Redis (production'da hech qachon)
+const DEV_MEMORY_REDIS = process.env.NODE_ENV !== 'production' && !process.env.UPSTASH_REDIS_REST_URL;
+
+export const redis: Redis = DEV_MEMORY_REDIS
+    ? (memoryRedis as unknown as Redis)
+    : new Redis({
+        url: process.env.UPSTASH_REDIS_REST_URL!,
+        token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+    });
 
 const ROOM_TTL = 60 * 60 * 2; // 2 hours
 
@@ -44,6 +51,14 @@ export interface MatchPair {
     definition: string;
     termImage?: string;       // Pro: image for the term card
     definitionImage?: string; // Pro: image for the definition card
+}
+
+export interface QuestionStats {
+    index: number;
+    correct: number;       // to'liq to'g'ri javoblar
+    answered?: number;
+    fractionSum?: number;  // qisman to'g'rilik yig'indisi (o'rtacha aniqlik uchun)
+    counts?: Record<string, number>; // modul belgilagan guruhlar (masalan, qaysi variant necha marta tanlangan)
 }
 
 export interface Question {
@@ -94,9 +109,11 @@ export interface GameRoom {
     status: 'lobby' | 'question' | 'leaderboard' | 'ended';
     xpAwarded?: boolean;        // XP bir o'yin uchun faqat bir marta beriladi
     questionStartTime?: number;
+    questionDeadline?: number;   // server vaqti (ms): shundan keyin (+ ANSWER_GRACE_MS) javob qabul qilinmaydi
     answeredPlayerIds: string[];
-    // Joriy savol bo'yicha to'g'ri javoblar soni (index boshqa bo'lsa — eski savolniki, 0 deb hisoblanadi)
-    questionStats?: { index: number; correct: number };
+    // Joriy savol statistikasi (index boshqa bo'lsa — eski savolniki, nol deb hisoblanadi)
+    questionStats?: QuestionStats;
+    prepared?: unknown;          // modulning joriy savol uchun tayyorlagan holati (aralashtirish, yashirin ID'lar)
     // Team mode
     teamMode?: boolean;
     teamCount?: number;
@@ -174,13 +191,35 @@ function shuffleArr<T>(arr: T[]): T[] {
     return a;
 }
 
+/** Vaqt tugagandan keyin ham shuncha vaqt javob qabul qilinadi (tarmoq kechikishi uchun) */
+export const ANSWER_GRACE_MS = 1500;
+
+/**
+ * Savolni ochadi: indeks, vaqt, muddat, statistika va modul holati — start, next va blitz-next uchun bitta joy.
+ * Chaqirilganda room.currentQuestionIndex savol mavjud bo'lishi kerak.
+ */
+export function beginQuestion(room: GameRoom, index: number): void {
+    room.currentQuestionIndex = index;
+    room.status = 'question';
+    room.questionStartTime = Date.now();
+    const q = room.questions[index];
+    room.questionDeadline = room.questionStartTime + (q?.timeLimit ?? 20) * 1000;
+    room.answeredPlayerIds = [];
+    room.questionStats = { index, correct: 0, answered: 0, fractionSum: 0, counts: {} };
+    prepareCurrentQuestion(room);
+}
+
 /** Joriy savol uchun o'quvchilarga ko'rsatiladigan tartib/aralashtirishni tayyorlaydi (savol boshlanganda bir marta). */
 export function prepareCurrentQuestion(room: GameRoom): void {
     const q = room.questions[room.currentQuestionIndex];
     room.currentOrder = undefined;
     room.currentScramble = undefined;
+    room.prepared = undefined;
     if (!q) return;
-    if (q.type === 'order') {
+    const mod = getModule(q.type);
+    if (mod) {
+        room.prepared = mod.prepare(q);
+    } else if (q.type === 'order') {
         room.currentOrder = shuffleArr(q.options.map((_, i) => i));
     } else if (q.type === 'anagram') {
         const word = q.options[0] || '';
@@ -194,6 +233,20 @@ export function prepareCurrentQuestion(room: GameRoom): void {
 export function questionPayload(room: GameRoom) {
     const q = room.questions[room.currentQuestionIndex];
     if (!q) return null;
+    const mod = getModule(q.type);
+    if (mod) {
+        return {
+            questionIndex: room.currentQuestionIndex,
+            total: room.questions.length,
+            type: q.type || 'multiple',
+            text: q.text,
+            timeLimit: q.timeLimit,
+            imageUrl: q.imageUrl,
+            questionStartTime: room.questionStartTime,
+            deadline: room.questionDeadline,
+            ...mod.publicPayload(q, room.prepared),
+        };
+    }
     const order = q.type === 'order' ? (room.currentOrder ?? q.options.map((_, i) => i)) : null;
     return {
         questionIndex: room.currentQuestionIndex,
@@ -208,6 +261,59 @@ export function questionPayload(room: GameRoom) {
         timeLimit: q.timeLimit,
         imageUrl: q.imageUrl,
         questionStartTime: room.questionStartTime,
+        deadline: room.questionDeadline,
+    };
+}
+
+/** Savol yopilganda hammaga ko'rsatiladigan to'g'ri javob (modul bo'lsa — modul belgilaydi). */
+export function revealPayload(room: GameRoom): Record<string, unknown> {
+    const q = room.questions[room.currentQuestionIndex];
+    if (!q) return {};
+    const mod = getModule(q.type);
+    if (mod) return mod.reveal(q, room.prepared);
+    // Eski turlar — avvalgi format
+    return {
+        correctOptions: q.correctOptions,
+        explanation: q.explanation || null,
+        options: q.type === 'anagram' ? [q.options[0] || ''] : q.options,
+        optionImages: q.optionImages || null,
+    };
+}
+
+/** Joriy savol statistikasi (proyektor uchun): nechta javob, nechta to'g'ri, o'rtacha aniqlik, variantlar taqsimoti */
+export function statsPayload(room: GameRoom) {
+    const s = room.questionStats?.index === room.currentQuestionIndex ? room.questionStats : undefined;
+    const answered = s?.answered ?? room.answeredPlayerIds.length;
+    return {
+        answered,
+        total: room.players.length,
+        correct: s?.correct ?? 0,
+        avgFraction: answered > 0 && s?.fractionSum !== undefined ? s.fractionSum / answered : 0,
+        counts: s?.counts ?? {},
+    };
+}
+
+/**
+ * Savolni yopadi (hamma javob berdi / vaqt tugadi / o'qituvchi o'tkazdi) va 'question-end' ma'lumotini qaytaradi.
+ * Faqat status 'question' bo'lganda yopadi; aks holda — qayta e'lon uchun xuddi shu ma'lumot (firstEnd=false).
+ */
+export function finishQuestion(room: GameRoom): { firstEnd: boolean; payload: Record<string, unknown> } {
+    const firstEnd = room.status === 'question';
+    room.status = 'leaderboard';
+    const q = room.questions[room.currentQuestionIndex];
+    const reveal = revealPayload(room);
+    return {
+        firstEnd,
+        payload: {
+            ...reveal,          // eski mijozlar uchun: correctOptions, explanation, options...
+            reveal,
+            questionIndex: room.currentQuestionIndex,
+            questionType: q?.type || 'multiple',
+            stats: statsPayload(room),
+            leaderboard: getLeaderboard(room.players),
+            teams: room.teamMode && room.teams ? getTeamLeaderboard(room.teams) : null,
+            isLastQuestion: room.currentQuestionIndex >= room.questions.length - 1,
+        },
     };
 }
 

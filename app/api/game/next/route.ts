@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { awardGameXP, collectGameXP, type GameXPAward } from '@/lib/gamification/xp';
 import { triggerAll, type PusherEvent } from '@/lib/pusher';
-import { withRoom, getLeaderboard, computeBadges, resetTeamQuestion, getTeamLeaderboard, prepareCurrentQuestion, questionPayload } from '@/lib/gameState';
+import { withRoom, getLeaderboard, computeBadges, resetTeamQuestion, getTeamLeaderboard, beginQuestion, questionPayload } from '@/lib/gameState';
 
 export async function POST(req: Request) {
     const { pin, fromIndex }: { pin: string; fromIndex?: number } = await req.json();
@@ -13,9 +13,10 @@ export async function POST(req: Request) {
             // Takroriy so'rov (avtomatik o'tish + tugma bir vaqtda) savolni o'tkazib yubormasin
             if (fromIndex !== undefined && room.currentQuestionIndex !== fromIndex) return { events: [], ended: false, skipped: true };
 
-            room.currentQuestionIndex++;
+            const nextIndex = room.currentQuestionIndex + 1;
 
-            if (room.currentQuestionIndex >= room.questions.length) {
+            if (nextIndex >= room.questions.length) {
+                room.currentQuestionIndex = nextIndex;
                 room.status = 'ended';
                 return {
                     ended: true,
@@ -28,10 +29,6 @@ export async function POST(req: Request) {
                 };
             }
 
-            room.status = 'question';
-            room.questionStartTime = Date.now();
-            room.answeredPlayerIds = [];
-
             const events: PusherEvent[] = [];
             // Reset per-question team tracking; host race track re-syncs
             if (room.teamMode && room.teams) {
@@ -43,7 +40,7 @@ export async function POST(req: Request) {
                 });
             }
 
-            prepareCurrentQuestion(room);
+            beginQuestion(room, nextIndex);
             events.push({ channel: `game-${pin}`, name: 'question-start', data: questionPayload(room) });
             return { ended: false, events };
         });

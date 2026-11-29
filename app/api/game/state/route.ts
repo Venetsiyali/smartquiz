@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getRoom, getLeaderboard, computeBadges, questionPayload } from '@/lib/gameState';
+import { getRoom, getLeaderboard, computeBadges, questionPayload, finishQuestion, getTeamLeaderboard } from '@/lib/gameState';
 
 export const dynamic = 'force-dynamic';
 
@@ -40,12 +40,15 @@ export async function GET(req: Request) {
         currentQuestion: inGame ? questionPayload(room) : null,
         answered: playerId ? room.answeredPlayerIds.includes(playerId) : undefined,
         answeredCount: inGame ? room.answeredPlayerIds.length : 0,
-        // Savol yopilgandan keyin to'g'ri javob (o'qituvchi ekrani qayta ochilganda ko'rsatish uchun)
+        // Savol yopilgandan keyin: 'question-end' bilan bir xil ma'lumot (ekran qayta ochilganda tiklash uchun)
+        questionEnd: room.status === 'leaderboard' && room.questions[room.currentQuestionIndex]
+            ? finishQuestion(structuredClone(room)).payload : undefined,
         reveal: room.status === 'leaderboard' && room.questions[room.currentQuestionIndex] ? {
             correctOptions: room.questions[room.currentQuestionIndex].correctOptions,
             explanation: room.questions[room.currentQuestionIndex].explanation || null,
             isLastQuestion: room.currentQuestionIndex >= room.questions.length - 1,
         } : undefined,
+        teamScores: room.teamMode && room.teams ? getTeamLeaderboard(room.teams) : null,
         leaderboard: room.status === 'leaderboard' || room.status === 'ended' ? getLeaderboard(room.players) : undefined,
         badges: room.status === 'ended' ? computeBadges(room.players) : undefined,
     }, { headers: { 'Cache-Control': 'no-store' } });

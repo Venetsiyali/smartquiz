@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { triggerAll, type PusherEvent } from '@/lib/pusher';
-import { withRoom, resetTeamQuestion, prepareCurrentQuestion, questionPayload, type Player, type Team } from '@/lib/gameState';
+import { withRoom, resetTeamQuestion, beginQuestion, questionPayload, type Player, type Team } from '@/lib/gameState';
 
 // Fisher-Yates shuffle (returns new array, original untouched)
 function shuffle<T>(arr: T[]): T[] {
@@ -30,18 +30,13 @@ export async function POST(req: Request) {
         events = await withRoom(pin, room => {
             if (!room || room.status !== 'lobby') return null;
 
-            room.status = 'question';
-            room.currentQuestionIndex = 0;
-            room.questionStartTime = Date.now();
-            room.answeredPlayerIds = [];
-
             // Team mode: keep player-chosen teams; only auto-assign stragglers
             if (room.teamMode && room.teams && room.teams.length > 0) {
                 assignStragglers(room.players, room.teams);
                 resetTeamQuestion(room.teams);
             }
 
-            prepareCurrentQuestion(room);
+            beginQuestion(room, 0);
 
             const out: PusherEvent[] = [];
             // Jamoalar savoldan oldin e'lon qilinadi

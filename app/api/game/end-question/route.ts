@@ -1,37 +1,34 @@
 import { NextResponse } from 'next/server';
 import { pusherServer } from '@/lib/pusher';
-import { withRoom, getLeaderboard } from '@/lib/gameState';
+import { withRoom, finishQuestion, ANSWER_GRACE_MS } from '@/lib/gameState';
 import { recordAnswerStats } from '@/lib/questionBank/stats';
 
+/**
+ * Savolni yopish.
+ * - O'qituvchi "o'tkazib yuborish" bosganda: { pin, questionIndex } — vaqtidan oldin ham yopadi.
+ * - Vaqt tugaganda istalgan mijoz (o'qituvchi yoki o'quvchi): { pin, questionIndex, onTimeout: true } —
+ *   server o'z soati bo'yicha muddat o'tganini tekshiradi; o'tmagan bo'lsa hech narsa qilmaydi.
+ * questionIndex mos kelmasa (eski savolning kechikkan so'rovi) — e'tiborsiz qoldiriladi.
+ */
 export async function POST(req: Request) {
-    const { pin, questionIndex }: { pin: string; questionIndex?: number } = await req.json();
+    const { pin, questionIndex, onTimeout }: { pin: string; questionIndex?: number; onTimeout?: boolean } = await req.json();
 
     let result;
     try {
         result = await withRoom(pin, room => {
             if (!room) return null;
-            // Oldingi savolning kechikkan taymeri yangi savolni yopib qo'ymasin
-            if (questionIndex !== undefined && (questionIndex !== room.currentQuestionIndex || room.status !== 'question')) return { stale: true as const };
-
+            if (questionIndex !== undefined && (questionIndex !== room.currentQuestionIndex || room.status !== 'question')) {
+                return { stale: true as const };
+            }
+            if (onTimeout && room.status === 'question' && room.questionDeadline
+                && Date.now() < room.questionDeadline + ANSWER_GRACE_MS) {
+                return { early: true as const, retryInMs: room.questionDeadline + ANSWER_GRACE_MS - Date.now() };
+            }
             const question = room.questions[room.currentQuestionIndex];
-            // Birinchi yakunlashdagina statistika yoziladi (keyingi chaqiruvlar — faqat qayta e'lon)
-            const firstEnd = room.status === 'question';
-            room.status = 'leaderboard';
-
+            const answered = room.answeredPlayerIds.length;
             const correct = room.questionStats?.index === room.currentQuestionIndex ? room.questionStats.correct : 0;
-            return {
-                question,
-                firstEnd,
-                answered: room.answeredPlayerIds.length,
-                correct,
-                payload: {
-                    correctOptions: question.correctOptions,
-                    explanation: question.explanation || null,
-                    options: question.options,
-                    leaderboard: getLeaderboard(room.players),
-                    isLastQuestion: room.currentQuestionIndex >= room.questions.length - 1,
-                },
-            };
+            const { firstEnd, payload } = finishQuestion(room);
+            return { question, firstEnd, answered, correct, payload };
         });
     } catch (err: any) {
         return NextResponse.json({ error: err?.message || 'Server band' }, { status: 503 });
@@ -39,6 +36,7 @@ export async function POST(req: Request) {
 
     if (!result) return NextResponse.json({ error: "O'yin topilmadi" }, { status: 400 });
     if ('stale' in result) return NextResponse.json({ ok: true, stale: true });
+    if ('early' in result) return NextResponse.json({ ok: true, early: true, retryInMs: result.retryInMs });
 
     await pusherServer.trigger(`game-${pin}`, 'question-end', result.payload);
 
@@ -47,5 +45,5 @@ export async function POST(req: Request) {
         await recordAnswerStats(result.question.text, result.answered, result.correct);
     }
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, ended: true });
 }

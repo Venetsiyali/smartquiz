@@ -63,7 +63,7 @@
     "match": {
       "name": "Terminlar jangi",
       "sub": "Matching Game",
-      "badge": "PRO",
+      "badge": "BEPUL",
       "desc": "Juftliklarni mos ulashtiring. Terminlar va ta'riflar."
     },
     "blitz": {
@@ -75,13 +75,13 @@
     "anagram": {
       "name": "Yashirin kod",
       "sub": "Anagram",
-      "badge": "PRO",
+      "badge": "BEPUL",
       "desc": "Aralashgan harflardan to'g'ri so'zni toping. Tezlik va ziyraklik!"
     },
     "team": {
       "name": "Jamoaviy qutqaruv",
       "sub": "Team Mode",
-      "badge": "PRO",
+      "badge": "BEPUL",
       "desc": "Jamoa bilan birgalikda g'alaba qozonish. Combo va qalqon!"
     },
     "card": {
